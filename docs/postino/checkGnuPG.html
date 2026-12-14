@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<html>
+	<head>
+		<meta charset="UTF-8"/>
+		<meta name="viewport" content="width=device-width, initial-scale=1.0, minimum-scale=1.0"/>
+		<title>Function checkGnuPG</title>
+		<link rel="stylesheet" href="../css/style.min.css"/>
+		<script type="text/javascript" src="../js/script.min.js"></script>
+	</head>
+	<body onload="setupDdox();">
+		<header></header>
+		<nav id="main-nav">
+			<div>
+				<noscript>
+					<p style="color: red">The search functionality needs JavaScript enabled</p>
+				</noscript>
+				<div id="symbolSearchPane" style="display: none">
+					<form action="#" method="GET">
+						<input id="symbolSearch" type="text" name="q" placeholder="Search for symbols" autocomplete="off" onchange="performSymbolSearch(24);" onkeypress="this.onchange();" onpaste="this.onchange();" oninput="this.onchange();" autofocus/>
+					</form>
+					<ul id="symbolSearchResults" class="symbolList" style="display: none"></ul><script type="application/javascript" src="../symbols.js"></script><script type="application/javascript">var symbolSearchRootDir = "../";
+document.getElementById('symbolSearchPane').style.display = 'block';</script>
+				</div>
+				<ul class="tree-view">
+					<li>
+						<a class="module selected" href="../postino.html">postino</a>
+				<ul class="tree-view">
+				<li class="tree-view collapsed">
+					<a class="toLower(to!string(Function))" href="../postino/checkGnuPG.html">checkGnuPG</a>
+				</li>
+				<li class="tree-view collapsed">
+					<a class="toLower(to!string(EnumMember))" href="../postino/defaultGnuPGTimeout.html">defaultGnuPGTimeout</a>
+				</li>
+				<li class="tree-view collapsed">
+					<a class="toLower(to!string(Class))" href="../postino/Email.html">Email</a>
+				</li>
+				<li class="tree-view collapsed">
+					<a class="toLower(to!string(Struct))" href="../postino/OAuth2.html">OAuth2</a>
+				</li>
+				<li class="tree-view collapsed">
+					<a class="toLower(to!string(Class))" href="../postino/PostinoException.html">PostinoException</a>
+				</li>
+				</ul>
+					</li>
+				</ul>
+			</div>
+			<p id="main-nav-footer">
+				Built with<a href="https://github.com/MartinNowak/scod">scod</a>
+			</p>
+		</nav>
+		<div id="main-contents">
+			<div>
+				<h1>Function checkGnuPG</h1><p>Checks that gpg runs, answers to --version and is GnuPG 2.1.12 or later, and that
+ homedir, if given, is a directory. Only with the "pgp" configuration of postino:
+ <code class="lang-d"><span class="str">"subConfigurations"</span><span class="pun">: {</span><span class="str">"postino"</span><span class="pun">: </span><span class="str">"pgp"</span><span class="pun">}</span></code>.
+</p>
+				<div class="prototype">
+					<code class="lang-d">
+						<div class="single-prototype">
+				<span class="typ">string</span> <span class="pln">checkGnuPG</span><span class="pun">(</span>
+				<br/>
+				&nbsp;&nbsp;<span class="typ">string</span> <span class="pln">executable</span> <span class="pun">=</span> <span class="str">"gpg"</span><span class="pun">,</span>
+				<br/>
+				&nbsp;&nbsp;<span class="typ">string</span> <span class="pln">homedir</span> <span class="pun">=</span> <span class="kwd">null</span><span class="pun">,</span>
+				<br/>
+				&nbsp;&nbsp;<span class="pln">core<wbr/></span><span class="pun">.</span><span class="pln">time<wbr/></span><span class="pun">.</span><span class="typ">Duration</span> <span class="pln">timeout</span> <span class="pun">=</span> <span class="typ">Duration</span><span class="pun">(</span><span class="lit">600000000L</span><span class="pun">)</span>
+				<br/>
+				<span class="pun">)</span><span class="pun">;</span>
+						</div>
+					</code>
+				</div>
+				<section><p>send() and save() of a signed or encrypted email do the same check, once per program:
+ call it to find a problem at startup instead.
+</p>
+</section>
+<section><h2>Parameters</h2>
+<table><col class="caption"><tr><th>Name</th><th>Description</th></tr>
+<tr><td id="executable">executable</td><td> The gpg program: a path, or a name looked up in the PATH</td></tr>
+<tr><td id="homedir">homedir</td><td> The GnuPG home directory, with the keyring (gpg's default if not given)</td></tr>
+<tr><td id="timeout">timeout</td><td> How long gpg can take to answer</td></tr>
+</table>
+</section>
+<section><h2>Returns</h2>
+<p>The version of GnuPG, e.g. "2.4.9"
+</p>
+</section>
+<section><h2>Throws</h2>
+<p>PostinoException if gpg can't be run, does not answer in time, is not GnuPG or is too old,
+         or if homedir is not a directory
+</p>
+</section>
+<section><h2>Example</h2>
+<pre class="code"><code class="lang-d"><span class="pln">writeln</span><span class="pun">(</span><span class="str">"GnuPG "</span><span class="pun">, </span><span class="pln">checkGnuPG</span><span class="pun">(</span><span class="str">"/usr/local/bin/gpg"</span><span class="pun">, </span><span class="str">"/srv/mailer/gnupg"</span><span class="pun">));</span></code></pre>
+</section>
+
+			</div>
+			<footer>
+				<div id="license-info">
+					
+				</div>
+			</footer>
+		</div>
+	</body>
+</html>

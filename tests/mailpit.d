@@ -1,6 +1,7 @@
 /+ dub.sdl:
 name "mailpit"
 dependency "postino" path=".."
+subConfiguration "postino" "pgp"
 +/
 // End-to-end tests: postino sends to Mailpit, the test reads what Mailpit received through its API.
 // Start the servers with tests/mailpit.sh, which also builds and runs this file.
@@ -9,12 +10,14 @@ dependency "postino" path=".."
 //   MAILPIT_SMTP=31025 MAILPIT_API=38025          plain SMTP, any credentials accepted
 //   MAILPIT_TLS_SMTP=31026 MAILPIT_TLS_API=38026  STARTTLS required, self-signed certificate
 //   POSTINO_TEST_HOST                             a non-loopback address of this machine (detected if missing)
+//
+// Built with the "pgp" configuration of postino: gpg (GnuPG 2.1.12 or later) must be in the PATH.
 
 import postino;
 
 import std.algorithm : canFind, map, sort;
 import std.array : array;
-import std.conv : to;
+import std.conv : to, octal;
 import std.exception : assertThrown;
 import std.json : JSONValue, parseJSON;
 import std.net.curl : HTTP, SMTP, get, del;
@@ -236,7 +239,137 @@ void main()
 		assert(msg["Inline"].array[0]["ContentID"].str == "logo");
 	});
 
+	test!"OpenPGP: the signature is valid on the message as received, encrypted messages decrypt"({
+		auto home = GpgHome.create();
+		scope(exit) home.destroy();
+
+		// Lines that SMTP and mbox change on the way, if not encoded: a lone dot, "From " at the start
+		string text = "From the sender\n.\n..two dots\nend ";
+
+		new Email()
+			.setGnuPG("gpg", home.path)
+			.setFrom("sender@example.com")
+			.addTo("alice@example.com")
+			.setSubject("Signed")
+			.setPlainTextBody(text)
+			.addAttachment("data".representation, "text/plain", "a.txt")
+			.signWith("sender@example.com", "secret")
+			.send("smtp://localhost:" ~ smtpPlain);
+
+		string raw = rawMessage(apiPlain, onlyMessage(apiPlain));
+		assert(raw.canFind("Content-Type: multipart/signed;"));
+
+		auto parts = multipartParts(raw);
+		auto verified = home.gpg(["--verify", home.write("sig.asc", partBody(parts[1])), "-"], parts[0]);
+		assert(verified.status == 0 && verified.output.canFind("[GNUPG:] GOODSIG"), verified.output);
+
+		del(apiPlain ~ "/api/v1/messages");
+
+		new Email()
+			.setGnuPG("gpg", home.path)
+			.setFrom("sender@example.com")
+			.addTo("alice@example.com")
+			.addBcc("bob@example.com")
+			.setSubject("Encrypted")
+			.setPlainTextBody(text)
+			.signWith("sender@example.com", "secret")
+			.encrypt()
+			.send("smtp://localhost:" ~ smtpPlain);
+
+		auto msg = onlyMessage(apiPlain);
+		assert(addresses(msg["Bcc"]) == ["bob@example.com"]);
+
+		raw = rawMessage(apiPlain, msg);
+		assert(raw.canFind("Content-Type: multipart/encrypted;") && !raw.canFind("sender\r\n"));
+
+		auto decrypted = home.gpg(["--passphrase", "secret", "--decrypt", home.write("msg.asc", partBody(multipartParts(raw)[1]))]);
+		assert(decrypted.status == 0 && decrypted.output.canFind("[GNUPG:] GOODSIG"), decrypted.output);
+		assert(decrypted.output.canFind("=46rom the sender\r\n.\r\n..two dots\r\nend=20\r\n"), decrypted.output);
+	});
+
 	writeln("All Mailpit tests passed");
+}
+
+// A temporary GnuPG keyring with a sender (passphrase "secret"), alice and bob.
+// gpg runs with --batch and loopback pinentry: it never asks anything on screen.
+struct GpgHome
+{
+	string path;
+
+	static GpgHome create()
+	{
+		import std.file : mkdirRecurse, setAttributes;
+		import std.uuid : randomUUID;
+
+		auto home = GpgHome("/tmp/postino-mailpit-gpg-" ~ randomUUID().toString()[0 .. 8]);
+		mkdirRecurse(home.path);
+		setAttributes(home.path, octal!700);
+
+		foreach (key; [["Sender <sender@example.com>", "secret"], ["Alice <alice@example.com>", ""], ["Bob <bob@example.com>", ""]])
+		{
+			auto r = home.gpg(["--passphrase", key[1], "--quick-gen-key", key[0], "default", "default", "never"]);
+			assert(r.status == 0, r.output);
+		}
+
+		return home;
+	}
+
+	void destroy()
+	{
+		import std.file : rmdirRecurse;
+		import std.process : execute;
+
+		execute(["gpgconf", "--homedir", path, "--kill", "all"]);
+		rmdirRecurse(path);
+	}
+
+	// gpg on this keyring; stdout and the status lines together in output
+	auto gpg(string[] args, string input = null)
+	{
+		import std.process : pipeProcess, Redirect, wait;
+
+		auto p = pipeProcess(["gpg", "--batch", "--no-tty", "--status-fd", "1", "--pinentry-mode", "loopback", "--homedir", path] ~ args,
+			Redirect.stdin | Redirect.stdout | Redirect.stderrToStdout);
+		p.stdin.rawWrite(input);
+		p.stdin.close();
+
+		string output;
+		foreach (chunk; p.stdout.byChunk(4096))
+			output ~= cast(string)chunk.idup;
+
+		struct Result { int status; string output; }
+		return Result(wait(p.pid), output);
+	}
+
+	string write(string name, string content)
+	{
+		import std.path : buildPath;
+		static import std.file;
+
+		string file = buildPath(path, name);
+		std.file.write(file, content);
+		return file;
+	}
+}
+
+// The parts of the first multipart entity of a message, exactly as they are between the boundaries
+string[] multipartParts(string message)
+{
+	import std.string : indexOf;
+	import std.array : split;
+
+	immutable start = message.indexOf("boundary=\"") + "boundary=\"".length;
+	immutable boundary = message[start .. message.indexOf('"', start)];
+	immutable first = message.indexOf("\r\n--" ~ boundary ~ "\r\n");
+
+	auto pieces = message[first .. $].split("\r\n--" ~ boundary);
+	return pieces[1 .. $ - 1].map!(p => p[2 .. $]).array;
+}
+
+string partBody(string part)
+{
+	import std.string : indexOf;
+	return part[part.indexOf("\r\n\r\n") + 4 .. $];
 }
 
 void test(string name)(void delegate() body)

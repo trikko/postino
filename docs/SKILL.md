@@ -135,9 +135,28 @@ that uses `std.net.curl`.
     refresh the token: do that with the provider's OAuth flow and pass a
     valid access token. Same TLS rules as `send`.
 
+17. **OpenPGP only with the `pgp` configuration.** `setGnuPG`, `signWith`,
+    `encrypt`, `setRecipientKey`, `trustAllKeys` and `checkGnuPG` exist only
+    with `"subConfigurations": {"postino": "pgp"}` in the program's
+    `dub.json`, and need GnuPG 2.1.12+ installed. It is PGP/MIME, not S/MIME.
+    Keys come only from the keyring, never from the network.
+    postino runs `gpg` itself (`gpg` from the PATH, or the path given to
+    `setGnuPG(executable, homedir, timeout)`; gpg slower than the timeout,
+    one minute by default, is killed and `send` throws): do not run gpg yourself and do not build
+    `multipart/signed` by hand. The keys must already be in the keyring;
+    `signWith(key, passphrase)` and `setRecipientKey(address, key)` take an
+    email address, a fingerprint or a long key ID, nothing else. Never put the
+    passphrase in the source: read it from the environment or a secrets store.
+    `encrypt()` encrypts for every To, Cc and Bcc recipient: if one has no
+    valid key, `send` throws and nothing is sent. Use `trustAllKeys()` only
+    for a keyring whose keys the program added itself. Headers, Subject
+    included, are never encrypted: do not put secrets in the subject.
+    On macOS, services and GUI apps don't have Homebrew in the PATH: pass the
+    full path of gpg.
+
 ## Not in postino
 
-No async API, no DKIM signing, no templates, no S/MIME or PGP, no receiving
+No async API, no DKIM signing, no templates, no S/MIME (OpenPGP only as in rule 17), no receiving
 mail (IMAP/POP3), no SMTPUTF8 (non-ASCII before `@`), no way to set the
 Message-ID or a bounce address different from `setFrom`, no OAuth token
 handling (only sending a token you already have). Do not invent these: say
@@ -145,7 +164,8 @@ they are missing, or do them outside postino.
 
 ## If the project uses another version
 
-This file documents 0.1.8. On 0.1.7 every `send` and `save` builds a new
+This file documents 0.1.8 and the `pgp` configuration that follows it: 0.1.8
+and older have no OpenPGP (rule 17). On 0.1.7 every `send` and `save` builds a new
 message (new Date, Message-ID and boundaries) and there is no `renew()`: the
 `.eml` written after a `send` is not the message that was sent.
 

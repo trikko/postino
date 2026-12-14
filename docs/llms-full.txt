@@ -10,7 +10,7 @@ This file documents version 0.1.8; see "Versions" at the end for what older vers
 
 ## Installation
 
-`dub add postino`. dmd or ldc2. postino uses `std.net.curl`, which loads libcurl at run time: it must be installed where the program runs (it is on most Linux and macOS systems; on Windows it ships with dmd).
+`dub add postino`. dmd or ldc2. postino uses `std.net.curl`, which loads libcurl at run time: it must be installed where the program runs (it is on most Linux and macOS systems; on Windows it ships with dmd). The optional `pgp` configuration also needs GnuPG (`gpg`) where the program runs.
 
 ## Email
 
@@ -276,7 +276,59 @@ multipart/mixed                  (only with attachments)
 └── attachments (attachment, filename)
 ```
 
+With `signWith` (pgp configuration) this body becomes the first part of a `multipart/signed`, followed by the signature; with `encrypt()` it is inside the OpenPGP message of a `multipart/encrypted`.
+
 Boundaries, Date and Message-ID are new every time the message is built: sending or saving the same `Email` twice gives two distinct messages.
+
+## Signing and encrypting (OpenPGP)
+
+Only with the `pgp` configuration of postino. In the `dub.json` of the program:
+
+```json
+"dependencies": { "postino": "*" },
+"subConfigurations": { "postino": "pgp" }
+```
+
+With the default configuration these methods do not exist (a compile error), and postino has no dependency on GnuPG.
+
+```d
+Email setGnuPG(string executable = "gpg", string homedir = string.init, Duration timeout = defaultGnuPGTimeout);   // one minute
+Email signWith(string key, string passphrase = string.init);
+Email clearSignature();
+Email encrypt(bool enabled = true);
+Email setRecipientKey(string address, string key);
+Email trustAllKeys(bool enabled = true);
+string checkGnuPG(string executable = "gpg", string homedir = string.init, Duration timeout = defaultGnuPGTimeout);   // a function, not a method
+```
+
+- The format is PGP/MIME (RFC 3156): `multipart/signed` with `application/pgp-signature`, and `multipart/encrypted` with `application/pgp-encrypted`. Not S/MIME: postino has no S/MIME.
+- postino runs `gpg` (GnuPG 2.1.12 or later) as a separate program: nothing to link. `setGnuPG` chooses the program (a path, or a name looked up in the PATH; `gpg` if not called) and the home directory with the keyring (gpg's default, `GNUPGHOME` or `~/.gnupg`, if empty). The keys must already be in that keyring: postino does not import, generate or fetch keys.
+- gpg is checked once per program, at the first `send`/`save` that signs or encrypts: it must run, answer to `--version` and be 2.1.12 or later, and `homedir` must be a directory. `checkGnuPG(executable, homedir)` does the same check at once (at startup) and returns the version, e.g. `"2.4.9"`.
+- gpg always runs with `--batch` and `--pinentry-mode loopback`: it never opens a passphrase prompt or window. The passphrase of the signing key goes to `signWith` and reaches gpg through a pipe (stdin), never on the command line. Without it, a key that needs one makes `send`/`save` throw; gpg-agent may remember a passphrase for a while, and a key it has just unlocked needs none.
+- `key` in `signWith` and `setRecipientKey` is an email address (looked up as `<address>`: an exact match in a user ID, never a substring), a fingerprint (40 or 64 hex digits, spaces allowed) or a long key ID (16 hex digits, `0x` allowed). Anything else throws `PostinoException`, short key IDs included. A passphrase with CR, LF or NUL throws.
+- `signWith` alone: `multipart/signed`. The signed part is the whole body (text, html, embedded files, attachments) exactly as sent; `micalg` is the hash gpg used (`pgp-sha256`, `pgp-sha512`, ...).
+- `encrypt()`: `multipart/encrypted`, for every To, Cc and Bcc recipient. With `signWith` too, the body is signed and encrypted in one OpenPGP message (RFC 3156, 6.2), and also encrypted for the signing key, so the sender can read their copy; without `signWith`, only the recipients can read it.
+- Each recipient's key is the one of `setRecipientKey`, or found by its address, only in the keyring: never on the network (`--no-auto-key-locate`, no WKD or keyservers). A recipient without a valid key (missing, expired, revoked, ambiguous, or not valid in the keyring) makes `send`/`save` throw before anything is sent: no one receives a message they can't read, nothing goes in clear. `trustAllKeys()` accepts keys the keyring does not consider valid (`--trust-model always`): only for a keyring whose keys you added yourself.
+- Bcc recipients are hidden recipients (`--hidden-recipient`): the others see that there is one more key, not whose.
+- If gpg does not finish within the timeout of `setGnuPG` (one minute by default; e.g. a key on a smartcard waiting for a touch, a stuck gpg-agent), it is killed and `send`/`save` throw `PostinoException`: they never wait forever. `import core.time : seconds;` for `20.seconds`.
+- Not protected: the headers (From, To, Cc, Subject, Date, custom headers) are neither signed nor encrypted.
+- `clone()` copies the gpg settings, key, passphrase and encryption. `clearSignature()` forgets the key and the passphrase; `encrypt(false)` stops encrypting.
+- In every configuration, a line of a body that starts with `From ` is written in quoted-printable as `=46rom `, so that mbox files can't change it to `>From ` and break the signature.
+
+```d
+new Email()
+    .setGnuPG("/usr/bin/gpg", "/srv/mailer/gnupg")
+    .setFrom("sender@example.com")
+    .addTo("alice@example.com")
+    .setSubject("Contract")
+    .setPlainTextBody("The contract is attached.")
+    .attachFile("contract.pdf")
+    .signWith("sender@example.com", environment["GPG_PASSPHRASE"])
+    .encrypt()
+    .send("smtps://smtp.example.com:465", "user", "password");
+```
+
+Platforms: Linux (`apt install gnupg`), macOS (`brew install gnupg`, or GPG Suite), tested on both. Windows (Gpg4win) is not tested. On macOS a program started by launchd or from a GUI app does not have `/opt/homebrew/bin` or `/usr/local/bin` in its PATH: give the full path to `setGnuPG`. Keep the `homedir` path short (gpg-agent puts its socket there; Unix socket paths are limited to about 100 characters).
 
 ## Errors
 
@@ -287,6 +339,8 @@ Boundaries, Date and Message-ID are new every time the message is built: sending
 | `addHeader` with an invalid or reserved name, or a value with CR/LF | `PostinoException` |
 | `send`/`save` without sender or without recipients | `PostinoException` |
 | `send`/`save` with a missing or unreadable file, or a directory | `PostinoException` |
+| `signWith`/`setRecipientKey` with a key that is not an address, a fingerprint or a long key ID | `PostinoException` |
+| `send`/`save` signing or encrypting: gpg missing, too old, failing or too slow (timeout), missing or wrong passphrase, a recipient without a valid key | `PostinoException` |
 | `send` with credentials in the URL, `?` or `#`, or a scheme other than `smtp://`/`smtps://` | `PostinoException` |
 | text that is not valid UTF-8 (subject, bodies, names, header values, file names) | `PostinoException` |
 | `attachFile`/`embedFile` with an empty path | `PostinoException` |
@@ -353,13 +407,15 @@ For an end-to-end test, run Mailpit (`smtp://localhost:1025`) and read the messa
 
 - Blocking, no async API.
 - The Message-ID is generated and can't be set or read; the envelope sender (bounce address) is always the `setFrom` address.
-- No DKIM signing (let the SMTP server sign), no S/MIME or PGP.
+- No DKIM signing (let the SMTP server sign), no S/MIME. OpenPGP only with the `pgp` configuration and GnuPG installed; no protected headers.
 - No templates: build the strings yourself.
 - OAuth2 tokens are sent, not obtained or refreshed.
 - Quoted local parts and non-ASCII characters before `@` (SMTPUTF8) are not supported.
 - No receiving mail (IMAP, POP3).
 
 ## Versions
+
+0.1.8 and older have no `pgp` configuration: no `setGnuPG`, `signWith`, `encrypt`, `setRecipientKey`, `trustAllKeys` or `checkGnuPG`, and `From ` at the start of a body line is not encoded.
 
 0.1.7 has everything in this file except `renew()`, and every `send` and `save` builds a new message, with a new Date, Message-ID and boundaries: a `save` after a `send` does not write the message that was sent, and `attachFile`/`embedFile` files are read at every call.
 

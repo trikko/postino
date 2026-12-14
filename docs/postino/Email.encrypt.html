@@ -1,0 +1,103 @@
+<!DOCTYPE html>
+<html>
+	<head>
+		<meta charset="UTF-8"/>
+		<meta name="viewport" content="width=device-width, initial-scale=1.0, minimum-scale=1.0"/>
+		<title>Function Email.encrypt</title>
+		<link rel="stylesheet" href="../css/style.min.css"/>
+		<script type="text/javascript" src="../js/script.min.js"></script>
+	</head>
+	<body onload="setupDdox();">
+		<header></header>
+		<nav id="main-nav">
+			<div>
+				<noscript>
+					<p style="color: red">The search functionality needs JavaScript enabled</p>
+				</noscript>
+				<div id="symbolSearchPane" style="display: none">
+					<form action="#" method="GET">
+						<input id="symbolSearch" type="text" name="q" placeholder="Search for symbols" autocomplete="off" onchange="performSymbolSearch(24);" onkeypress="this.onchange();" onpaste="this.onchange();" oninput="this.onchange();" autofocus/>
+					</form>
+					<ul id="symbolSearchResults" class="symbolList" style="display: none"></ul><script type="application/javascript" src="../symbols.js"></script><script type="application/javascript">var symbolSearchRootDir = "../";
+document.getElementById('symbolSearchPane').style.display = 'block';</script>
+				</div>
+				<ul class="tree-view">
+					<li>
+						<a class="module selected" href="../postino.html">postino</a>
+				<ul class="tree-view">
+				<li class="tree-view collapsed">
+					<a class="toLower(to!string(Function))" href="../postino/checkGnuPG.html">checkGnuPG</a>
+				</li>
+				<li class="tree-view collapsed">
+					<a class="toLower(to!string(EnumMember))" href="../postino/defaultGnuPGTimeout.html">defaultGnuPGTimeout</a>
+				</li>
+				<li class="tree-view collapsed">
+					<a class="toLower(to!string(Class))" href="../postino/Email.html">Email</a>
+				</li>
+				<li class="tree-view collapsed">
+					<a class="toLower(to!string(Struct))" href="../postino/OAuth2.html">OAuth2</a>
+				</li>
+				<li class="tree-view collapsed">
+					<a class="toLower(to!string(Class))" href="../postino/PostinoException.html">PostinoException</a>
+				</li>
+				</ul>
+					</li>
+				</ul>
+			</div>
+			<p id="main-nav-footer">
+				Built with<a href="https://github.com/MartinNowak/scod">scod</a>
+			</p>
+		</nav>
+		<div id="main-contents">
+			<div>
+				<h1>Function Email.encrypt</h1><p>Encrypts the email with OpenPGP (PGP/MIME, RFC 3156, multipart/encrypted) for every
+ To, Cc and Bcc recipient, and for the signing key of signWith(), if any, so that the
+ sender can read the copy it keeps. Only with the "pgp" configuration.
+</p>
+				<div class="prototype">
+					<code class="lang-d">
+						<div class="single-prototype">
+				<a href="../postino/Email.html"><span class="typ">Email</span></a> <span class="pln">encrypt</span><span class="pun">(</span>
+				<br/>
+				&nbsp;&nbsp;<span class="typ">bool</span> <span class="pln">enabled</span> <span class="pun">=</span> <span class="kwd">true</span>
+				<br/>
+				<span class="pun">)</span><span class="pln"> </span><span class="kwd">return pure nothrow @nogc @safe</span><span class="pun">;</span>
+						</div>
+					</code>
+				</div>
+				<section><p>Each recipient's key is looked up in the keyring by email address (an exact match of
+ the address in a user ID), or is the one given with setRecipientKey(). Keys are never
+ looked up on the network (WKD, keyservers): only the keyring counts. If a recipient
+ has no valid key, send() and save() throw and nothing is sent: no one receives a message
+ they can't read, and nothing is sent in clear.
+</p>
+
+<p> The headers (Subject included) are not encrypted. Bcc recipients are hidden recipients
+ (gpg --hidden-recipient): the others can see that the message is encrypted for one more key,
+ not whose it is.
+</p>
+</section>
+<section><h2>Parameters</h2>
+<table><col class="caption"><tr><th>Name</th><th>Description</th></tr>
+<tr><td id="enabled">enabled</td><td> false to stop encrypting</td></tr>
+</table>
+</section>
+<section><h2>Returns</h2>
+<p>Reference to this Email object for method chaining
+</p>
+</section>
+<section><h2>Example</h2>
+<pre class="code"><code class="lang-d"><span class="pln">email<wbr/></span><span class="pun">.</span><span class="pln">addTo</span><span class="pun">(</span><span class="str">"alice@example.com"</span><span class="pun">)
+     <wbr/>.</span><span class="pln">signWith</span><span class="pun">(</span><span class="str">"sender@example.com"</span><span class="pun">, </span><span class="pln">passphrase</span><span class="pun">)
+     <wbr/>.</span><span class="pln">encrypt</span><span class="pun">();</span></code></pre>
+</section>
+
+			</div>
+			<footer>
+				<div id="license-info">
+					
+				</div>
+			</footer>
+		</div>
+	</body>
+</html>

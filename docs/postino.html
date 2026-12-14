@@ -26,6 +26,12 @@ document.getElementById('symbolSearchPane').style.display = 'block';</script>
 						<a class="module selected" href="./postino.html">postino</a>
 				<ul class="tree-view">
 				<li class="tree-view collapsed">
+					<a class="toLower(to!string(Function))" href="./postino/checkGnuPG.html">checkGnuPG</a>
+				</li>
+				<li class="tree-view collapsed">
+					<a class="toLower(to!string(EnumMember))" href="./postino/defaultGnuPGTimeout.html">defaultGnuPGTimeout</a>
+				</li>
+				<li class="tree-view collapsed">
 					<a class="toLower(to!string(Class))" href="./postino/Email.html">Email</a>
 				</li>
 				<li class="tree-view collapsed">
@@ -58,6 +64,26 @@ document.getElementById('symbolSearchPane').style.display = 'block';</script>
     <wbr/>.</span><span class="pln">send</span><span class="pun">(</span><span class="str">"smtp://smtp.example.com:587"</span><span class="pun">, </span><span class="str">"user"</span><span class="pun">, </span><span class="str">"password"</span><span class="pun">);</span></code></pre>
 </section>
 </section>
+				<section>
+					<h2>Functions</h2>
+					<table>
+						<col class="caption"/>
+						<tr>
+							<th>Name</th><th>Description</th>
+						</tr>
+						<tr>
+							<td>
+								<code>
+									<a id="checkGnuPG" class="public" href="./postino/checkGnuPG.html">checkGnuPG</a><span class="tableEntryAnnotation">(executable, homedir, timeout)</span>
+								</code>
+							</td>
+							<td>Checks that gpg runs, answers to --version and is GnuPG 2.1.12 or later, and that
+ homedir, if given, is a directory. Only with the "pgp" configuration of postino:
+ <code class="lang-d"><span class="str">"subConfigurations"</span><span class="pun">: {</span><span class="str">"postino"</span><span class="pun">: </span><span class="str">"pgp"</span><span class="pun">}</span></code>.
+</td>
+						</tr>
+					</table>
+				</section>
 				<section>
 					<h2>Classes</h2>
 					<table>
@@ -104,6 +130,26 @@ document.getElementById('symbolSearchPane').style.display = 'block';</script>
 							</td>
 							<td>An OAuth 2.0 access token, for Email.send(url, username, OAuth2(token)).
  A type of its own, so that a token can't be passed as a password by mistake.
+</td>
+						</tr>
+					</table>
+				</section>
+				<section>
+					<h2>Manifest constants</h2>
+					<table>
+						<col class="caption"/>
+						<tr>
+							<th>Name</th><th>Type</th><th>Description</th>
+						</tr>
+						<tr>
+							<td>
+								<a id="defaultGnuPGTimeout" class="public" href="./postino/defaultGnuPGTimeout.html">
+									<code>defaultGnuPGTimeout</code>
+								</a>
+							</td>
+							<td>
+							</td>
+							<td>How long gpg can take to sign or encrypt an email, unless setGnuPG() gives another timeout
 </td>
 						</tr>
 					</table>

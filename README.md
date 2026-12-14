@@ -8,7 +8,8 @@
 You describe the message with a few chained calls: sender, recipients,
 subject, text and HTML body, images, attachments. postino builds a correct
 MIME message and delivers it over SMTP, or saves it as an `.eml` file. It uses
-libcurl through Phobos' `std.net.curl` and has no other dependencies.
+libcurl through Phobos' `std.net.curl` and has no other dependencies
+(GnuPG, only for the optional OpenPGP support).
 
 **Documentation:** [API reference](https://trikko.github.io/postino/) ·
 [for AI agents](#using-postino-with-an-ai-agent) · `dub add postino`
@@ -30,6 +31,8 @@ libcurl through Phobos' `std.net.curl` and has no other dependencies.
   without passwords.
 - **Many emails**: `clone()` a message for each recipient and reuse one
   connection for all of them.
+- **OpenPGP** (optional): sign and encrypt with GnuPG, as PGP/MIME (RFC 3156),
+  with the `pgp` configuration. See [Signed and encrypted email](#signed-and-encrypted-email-openpgp).
 - **Save instead of send**: `save("mail.eml")` writes exactly the message
   `send` would deliver. Open it in a mail client, or check it in your tests.
 - **Small**: one class, `Email`, in one file, tested against a real SMTP
@@ -248,6 +251,78 @@ foreach (s; subscribers)
         .send("smtp://smtp.example.com:587", "user", "password", smtp);
 ```
 
+## Signed and encrypted email (OpenPGP)
+
+postino can sign and encrypt emails with OpenPGP, as PGP/MIME (RFC 3156):
+`multipart/signed` and `multipart/encrypted`, read by Thunderbird, Proton Mail,
+K-9/Thunderbird for Android, Apple Mail with GPG Suite and the other OpenPGP clients.
+It is in the `pgp` configuration, so the default build doesn't change:
+
+```json
+"dependencies": { "postino": "~>0.1" },
+"subConfigurations": { "postino": "pgp" }
+```
+
+postino runs `gpg` (GnuPG 2.1.12 or later) as a separate program: nothing to
+link, it only has to be installed (`apt install gnupg`, `brew install gnupg`,
+Gpg4win). The keys are in its keyring.
+
+```d
+import postino;
+
+new Email()
+    .setGnuPG("/usr/bin/gpg", "/srv/mailer/gnupg")        // optional: gpg and keyring
+    .setFrom("sender@example.com")
+    .addTo("alice@example.com")
+    .addBcc("bob@example.com")
+    .setSubject("Contract")
+    .setPlainTextBody("The contract is attached.")
+    .attachFile("contract.pdf")
+    .signWith("sender@example.com", passphrase)           // multipart/signed
+    .encrypt()                                            // multipart/encrypted, signed inside
+    .send("smtps://smtp.example.com:465", "user", "password");
+```
+
+| Method | Description |
+|--------|-------------|
+| `setGnuPG(executable?, homedir?, timeout?)` | The gpg program (`gpg` in the PATH if not set), the keyring (gpg's default if not set) and how long gpg can take (one minute if not set) |
+| `signWith(key, passphrase?)` | Sign with a key of the keyring: email address, fingerprint or long key ID |
+| `clearSignature()` | Stop signing |
+| `encrypt(enabled?)` | Encrypt for every To, Cc and Bcc recipient, and for the signing key |
+| `setRecipientKey(address, key)` | The key of a recipient, when it isn't found by its address |
+| `trustAllKeys(enabled?)` | Encrypt also for keys the keyring doesn't consider valid |
+| `checkGnuPG(executable?, homedir?, timeout?)` | Function, not a method: check at startup that gpg runs and is recent enough (send and save do it anyway) |
+
+- **Who can read it**: the body is encrypted once, its key once for each
+  recipient. Every To, Cc and Bcc recipient needs a valid key in the keyring:
+  if one is missing, `send` throws and nothing is sent, neither encrypted for
+  some nor in clear. With `signWith`, the message is encrypted for the sender
+  too, who can then read their copy.
+- **Bcc** recipients are hidden recipients: the others see that there's one
+  more key, not whose.
+- **Keys** are looked up by the exact address (`<alice@example.com>`), never by
+  part of it, and only in the keyring: never on the network (WKD, keyservers),
+  which would tell the recipients' domains who is writing to them. A key the keyring doesn't trust is refused: sign it, or use
+  `trustAllKeys()` with a keyring that only has keys you added.
+- **No prompts**: gpg runs with `--batch` and loopback pinentry. The passphrase
+  goes to gpg through a pipe, never on the command line. A missing or wrong
+  passphrase is a `PostinoException`. gpg-agent remembers a passphrase for a
+  while: a key it has just unlocked needs none.
+- **Timeout**: if gpg doesn't finish in time (a key on a smartcard waiting
+  for a touch, a stuck gpg-agent), it is stopped and `send` throws. One
+  minute by default: `setGnuPG("gpg", homedir, 20.seconds)` to change it.
+- **Not protected**: the headers (From, To, Subject, ...) are not signed or
+  encrypted, as in every PGP/MIME client without "protected headers".
+- **macOS**: the same GnuPG, from Homebrew (`brew install gnupg`) or GPG
+  Suite; the CI tests it. A program started by launchd or from a GUI app
+  doesn't have `/opt/homebrew/bin` or `/usr/local/bin` in its PATH: pass the
+  full path to `setGnuPG`.
+- **Keyring path**: keep `homedir` short. gpg-agent puts its socket there, and
+  a socket path can't be longer than about 100 characters (on macOS the
+  temporary directories under `/var/folders/...` are already close).
+- **Windows**: gpg from Gpg4win should work, but it is not tested: the CI runs
+  on Linux and macOS.
+
 ## Feedback & support
 Using postino? I'd love to hear what you're building with it, or what's missing.
 Write to me: the address is just **oss**, at the domain of [my website](https://andreafontana.it).
@@ -300,6 +375,7 @@ Claude Code you can also call it with `/postino`.
 
 ```sh
 dub test            # unit tests, no SMTP server needed
+dub test --config=pgp   # also the OpenPGP tests: needs gpg, uses temporary keyrings
 tests/mailpit.sh    # end-to-end tests: sends to two Mailpit servers in docker and checks what arrived
 tools/docs.sh       # regenerate the documentation in docs/
 ```

@@ -2,6 +2,8 @@
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
 <url><loc>https://trikko.github.io/postino/index.html</loc></url>
 <url><loc>https://trikko.github.io/postino/postino.html</loc></url>
+<url><loc>https://trikko.github.io/postino/postino/checkGnuPG.html</loc></url>
+<url><loc>https://trikko.github.io/postino/postino/defaultGnuPGTimeout.html</loc></url>
 <url><loc>https://trikko.github.io/postino/postino/Email.html</loc></url>
 <url><loc>https://trikko.github.io/postino/postino/Email.addAttachment.html</loc></url>
 <url><loc>https://trikko.github.io/postino/postino/Email.addAttachment.html</loc></url>
@@ -17,18 +19,24 @@
 <url><loc>https://trikko.github.io/postino/postino/Email.clearCc.html</loc></url>
 <url><loc>https://trikko.github.io/postino/postino/Email.clearEmbeddedFiles.html</loc></url>
 <url><loc>https://trikko.github.io/postino/postino/Email.clearHeaders.html</loc></url>
+<url><loc>https://trikko.github.io/postino/postino/Email.clearSignature.html</loc></url>
 <url><loc>https://trikko.github.io/postino/postino/Email.clearTo.html</loc></url>
 <url><loc>https://trikko.github.io/postino/postino/Email.clone.html</loc></url>
 <url><loc>https://trikko.github.io/postino/postino/Email.embedFile.html</loc></url>
+<url><loc>https://trikko.github.io/postino/postino/Email.encrypt.html</loc></url>
 <url><loc>https://trikko.github.io/postino/postino/Email.renew.html</loc></url>
 <url><loc>https://trikko.github.io/postino/postino/Email.save.html</loc></url>
 <url><loc>https://trikko.github.io/postino/postino/Email.send.html</loc></url>
 <url><loc>https://trikko.github.io/postino/postino/Email.send.html</loc></url>
 <url><loc>https://trikko.github.io/postino/postino/Email.setFrom.html</loc></url>
+<url><loc>https://trikko.github.io/postino/postino/Email.setGnuPG.html</loc></url>
 <url><loc>https://trikko.github.io/postino/postino/Email.setHtmlBody.html</loc></url>
 <url><loc>https://trikko.github.io/postino/postino/Email.setPlainTextBody.html</loc></url>
+<url><loc>https://trikko.github.io/postino/postino/Email.setRecipientKey.html</loc></url>
 <url><loc>https://trikko.github.io/postino/postino/Email.setReplyTo.html</loc></url>
 <url><loc>https://trikko.github.io/postino/postino/Email.setSubject.html</loc></url>
+<url><loc>https://trikko.github.io/postino/postino/Email.signWith.html</loc></url>
+<url><loc>https://trikko.github.io/postino/postino/Email.trustAllKeys.html</loc></url>
 <url><loc>https://trikko.github.io/postino/postino/OAuth2.html</loc></url>
 <url><loc>https://trikko.github.io/postino/postino/OAuth2.accessToken.html</loc></url>
 <url><loc>https://trikko.github.io/postino/postino/PostinoException.html</loc></url>

@@ -29,6 +29,7 @@ import std.utf : toUTF8, stride;
 import std.format : format;
 import std.algorithm.searching : startsWith, endsWith, count;
 import etc.c.curl : CurlOption, CurlUseSSL;
+import core.time : Duration, seconds;
 
 /**
  * Thrown by postino for invalid input: an invalid address, header, Content-ID or MIME type,
@@ -51,6 +52,240 @@ struct OAuth2
 {
 	/// The access token, as given by the provider (Google, Microsoft, ...)
 	string accessToken;
+}
+
+version(PostinoPGP)
+{
+	/**
+	 * Checks that gpg runs, answers to --version and is GnuPG 2.1.12 or later, and that
+	 * homedir, if given, is a directory. Only with the "pgp" configuration of postino:
+	 * `"subConfigurations": {"postino": "pgp"}`.
+	 *
+	 * send() and save() of a signed or encrypted email do the same check, once per program:
+	 * call it to find a problem at startup instead.
+	 *
+	 * Params:
+	 *     executable = The gpg program: a path, or a name looked up in the PATH
+	 *     homedir = The GnuPG home directory, with the keyring (gpg's default if not given)
+	 *     timeout = How long gpg can take to answer
+	 *
+	 * Returns: The version of GnuPG, e.g. "2.4.9"
+	 *
+	 * Throws: PostinoException if gpg can't be run, does not answer in time, is not GnuPG or is too old,
+	 *         or if homedir is not a directory
+	 *
+	 * Example:
+	 * ---
+	 * writeln("GnuPG ", checkGnuPG("/usr/local/bin/gpg", "/srv/mailer/gnupg"));
+	 * ---
+	 */
+	string checkGnuPG(string executable = "gpg", string homedir = string.init, Duration timeout = defaultGnuPGTimeout)
+	{
+		if (executable.length == 0)
+			throw new PostinoException("checkGnuPG: empty path of gpg");
+
+		if (timeout <= Duration.zero)
+			throw new PostinoException("checkGnuPG: the timeout must be positive");
+
+		return GnuPG(executable, homedir, timeout).check();
+	}
+
+	/// How long gpg can take to sign or encrypt an email, unless setGnuPG() gives another timeout
+	enum Duration defaultGnuPGTimeout = 60.seconds;
+
+	// The gpg program and its home directory (Email.setGnuPG). postino runs gpg as a separate
+	// program, always with --batch and loopback pinentry: it never asks anything on screen.
+	private struct GnuPG
+	{
+		string executable = "gpg";
+		string homedir;   // gpg's default (GNUPGHOME, ~/.gnupg) if empty
+		Duration timeout = defaultGnuPGTimeout;
+
+		// Is gpg there, answering, GnuPG 2.1.12 or later? Returns its version
+		string check() const
+		{
+			import std.file : isDir;
+			import std.string : indexOf, lineSplitter;
+			import std.algorithm.searching : findSplitAfter;
+
+			if (homedir.length > 0 && (!exists(homedir) || !isDir(homedir)))
+				throw new PostinoException("GnuPG home directory not found: " ~ homedir);
+
+			auto result = runGpg(executable, ["--version"], null, timeout);
+
+			if (result.exitCode != 0)
+				throw new PostinoException("GnuPG (" ~ executable ~ ") does not answer to --version: " ~ result.lastError);
+
+			string firstLine;
+			foreach (line; (cast(string)result.output).lineSplitter) { firstLine = line; break; }
+
+			// "gpg (GnuPG) 2.4.9", or with the name of a distribution: "gpg (GnuPG/MacGPG2) 2.2.41"
+			auto found = firstLine.findSplitAfter("(GnuPG");
+			auto close = found ? found[1].indexOf(") ") : -1;
+
+			if (!found || close < 0)
+				throw new PostinoException(executable ~ " is not GnuPG: it answers `" ~ Email.sanitizeHeader(firstLine) ~ "`");
+
+			string ver = found[1][close + 2 .. $].strip;
+			uint[3] numbers;
+
+			foreach (i, part; ver.split("."))
+			{
+				if (i >= 3) break;
+				size_t digits = 0;
+				while (digits < part.length && part[digits] >= '0' && part[digits] <= '9') digits++;
+				if (digits == 0) break;
+				numbers[i] = part[0 .. digits].to!uint;
+			}
+
+			if (numbers[0] < 2 || (numbers[0] == 2 && (numbers[1] < 1 || (numbers[1] == 1 && numbers[2] < 12))))
+				throw new PostinoException("GnuPG " ~ ver ~ " is too old: postino needs 2.1.12 or later");
+
+			return ver;
+		}
+
+		// check(), once per program for each gpg and home directory
+		private void ensureChecked() const
+		{
+			immutable key = executable ~ "\0" ~ homedir;
+
+			synchronized (checkedGnuPGLock)
+				if (key in checkedGnuPG)
+					return;
+
+			check();
+
+			synchronized (checkedGnuPGLock)
+				checkedGnuPG[key] = true;
+		}
+	}
+
+	private __gshared bool[string] checkedGnuPG;
+	private __gshared Object checkedGnuPGLock;
+
+	shared static this() { checkedGnuPGLock = new Object(); }
+
+	// What gpg wrote: stdout, the status lines (--status-fd 2, without "[GNUPG:] ") and the other messages
+	private struct GpgResult
+	{
+		int exitCode;
+		ubyte[] output;
+		string[] status;
+		string[] messages;
+
+		// The last message of gpg, or the exit code
+		string lastError() const
+		{
+			return messages.length > 0 ? messages[$ - 1] : "exit code " ~ exitCode.to!string;
+		}
+	}
+
+	// Runs gpg with args, writing input to its stdin, and collects what it writes.
+	// Input and output go through threads of their own: gpg may write before it has read everything.
+	// If gpg takes longer than timeout (a smartcard waiting for a touch, a stuck gpg-agent) it is
+	// killed and runGpg throws: send() never waits forever.
+	private GpgResult runGpg(string executable, string[] args, const(ubyte)[] input, Duration timeout)
+	{
+		import std.process : pipeProcess, Redirect, wait, kill, ProcessException, ProcessPipes;
+		import core.thread : Thread;
+		import core.sync.event : Event;
+		import core.atomic : atomicStore, atomicLoad;
+
+		ProcessPipes pipes;
+
+		try pipes = pipeProcess([executable] ~ args, Redirect.all);
+		catch (ProcessException e) throw new PostinoException("Can't run GnuPG (" ~ executable ~ "): " ~ e.msg);
+
+		auto writer = new Thread({
+			version(Posix)
+			{
+				// gpg may exit before reading all the input: a write error here, not a SIGPIPE that ends the program
+				import core.sys.posix.signal : sigset_t, sigemptyset, sigaddset, pthread_sigmask, SIG_BLOCK, SIGPIPE;
+				sigset_t set;
+				sigemptyset(&set);
+				sigaddset(&set, SIGPIPE);
+				pthread_sigmask(SIG_BLOCK, &set, null);
+			}
+
+			// gpg stopped reading: its exit code and status say why
+			try { if (input.length > 0) pipes.stdin.rawWrite(input); }
+			catch (Exception) { }
+
+			try pipes.stdin.close();
+			catch (Exception) { }
+		});
+
+		string errors;
+		auto reader = new Thread({
+			try {
+				foreach (chunk; pipes.stderr.byChunk(4096))
+					errors ~= cast(string)chunk.idup;
+			}
+			catch (Exception) { }
+		});
+
+		// Killed when the time is up; set means that gpg is done
+		Event done;
+		done.initialize(true, false);
+		shared bool timedOut;
+
+		auto watchdog = new Thread({
+			if (done.wait(timeout))
+				return;
+
+			atomicStore(timedOut, true);
+			version(Posix) { import core.sys.posix.signal : SIGKILL; try kill(pipes.pid, SIGKILL); catch (Exception) { } }
+			else try kill(pipes.pid); catch (Exception) { }
+		});
+
+		writer.start();
+		reader.start();
+		watchdog.start();
+
+		GpgResult result;
+		string readError;
+
+		try {
+			foreach (chunk; pipes.stdout.byChunk(65_536))
+				result.output ~= chunk;
+		}
+		catch (Exception e) {
+			import std.process : kill;
+			readError = e.msg;
+			try kill(pipes.pid); catch (Exception) { }
+		}
+
+		// Whatever happened, the threads end and gpg is waited for: no zombie process
+		writer.join(false);
+		reader.join(false);
+		result.exitCode = wait(pipes.pid);
+
+		done.setIfInitialized();
+		watchdog.join(false);
+
+		if (atomicLoad(timedOut))
+			throw new PostinoException("GnuPG did not answer within " ~ timeout.toString ~ ": stopped");
+
+		if (readError.length > 0)
+			throw new PostinoException("Can't read the output of GnuPG: " ~ readError);
+
+		parseGpgErrors(result, errors);
+		return result;
+	}
+
+	// The status lines and messages of gpg, from what it wrote on stderr
+	private void parseGpgErrors(ref GpgResult result, string errors)
+	{
+		import std.string : lineSplitter;
+
+		foreach (line; errors.lineSplitter)
+		{
+			if (line.startsWith("[GNUPG:] "))
+				result.status ~= line["[GNUPG:] ".length .. $];
+			else if (line.strip.length > 0)
+				result.messages ~= Email.sanitizeHeader(line);
+		}
+	}
 }
 
 /**
@@ -438,6 +673,175 @@ class Email
 	/// Removes every file added with addAttachment().
 	auto clearAttachments() { this.attachments = null; return renew(); }
 
+	version(PostinoPGP)
+	{
+		/**
+		 * Chooses the gpg program and the keyring used by signWith() and encrypt().
+		 * Without it, postino runs "gpg" from the PATH with its default keyring.
+		 * gpg (GnuPG 2.1.12 or later) is checked when the email is sent or saved; checkGnuPG()
+		 * does the same check at once. Only with the "pgp" configuration.
+		 *
+		 * gpg runs as a separate program, always with --batch and loopback pinentry:
+		 * it never asks anything on screen.
+		 *
+		 * If gpg takes longer than timeout, for example with a key on a smartcard that waits
+		 * for a touch or PIN, or a stuck gpg-agent, it is stopped and send() or save() throw.
+		 *
+		 * Params:
+		 *     executable = The gpg program: a path, or a name looked up in the PATH
+		 *     homedir = The GnuPG home directory, with the keyring (gpg's default, GNUPGHOME or ~/.gnupg, if not given)
+		 *     timeout = How long gpg can take to sign or encrypt the email (defaultGnuPGTimeout, one minute)
+		 *
+		 * Returns: Reference to this Email object for method chaining
+		 *
+		 * Throws: PostinoException if executable is empty or timeout is not positive
+		 *
+		 * Example:
+		 * ---
+		 * import core.time : seconds;
+		 * email.setGnuPG("/opt/homebrew/bin/gpg", "/srv/mailer/gnupg", 20.seconds);
+		 * ---
+		 */
+		auto setGnuPG(string executable = "gpg", string homedir = string.init, Duration timeout = defaultGnuPGTimeout)
+		{
+			if (executable.length == 0)
+				throw new PostinoException("setGnuPG: empty path of gpg");
+
+			if (timeout <= Duration.zero)
+				throw new PostinoException("setGnuPG: the timeout must be positive");
+
+			this.gnupg = GnuPG(executable, homedir, timeout);
+			return renew();
+		}
+
+		/**
+		 * Encrypts also for keys that the keyring does not consider valid (gpg --trust-model always).
+		 * Without it, a recipient whose key is not signed or trusted in the keyring makes send()
+		 * and save() throw. Use it only with a keyring whose keys you added yourself, e.g. one
+		 * dedicated to the program. Only with the "pgp" configuration.
+		 *
+		 * Params:
+		 *     enabled = false to check the validity of the keys again
+		 *
+		 * Returns: Reference to this Email object for method chaining
+		 *
+		 * Example:
+		 * ---
+		 * email.setGnuPG("gpg", "/srv/mailer/gnupg")
+		 *      .trustAllKeys()
+		 *      .encrypt();
+		 * ---
+		 */
+		auto trustAllKeys(bool enabled = true)
+		{
+			this.trustAll = enabled;
+			return renew();
+		}
+
+		/**
+		 * Signs the email with OpenPGP (PGP/MIME, RFC 3156): multipart/signed, or signed and
+		 * encrypted together with encrypt(). The headers (From, To, Subject, ...) are not signed:
+		 * the body, the embedded files and the attachments are.
+		 * Only with the "pgp" configuration.
+		 *
+		 * The key must be in the keyring, with its secret part. gpg never asks for the passphrase:
+		 * pass it here if the key has one and the gpg-agent does not have it already, or send()
+		 * and save() throw. The passphrase is kept in this object until it is destroyed.
+		 *
+		 * Params:
+		 *     key = The signing key: an email address of one of its user IDs, or its
+		 *           fingerprint (40 or 64 hex digits) or long key ID (16 hex digits)
+		 *     passphrase = The passphrase of the key, if it has one
+		 *
+		 * Returns: Reference to this Email object for method chaining
+		 *
+		 * Throws: PostinoException if key is not an email address, a fingerprint or a long key ID,
+		 *         or if the passphrase contains a line break or NUL
+		 *
+		 * Example:
+		 * ---
+		 * email.setFrom("sender@example.com")
+		 *      .signWith("sender@example.com", passphrase);
+		 * ---
+		 */
+		auto signWith(string key, string passphrase = string.init)
+		{
+			if (passphrase.canFind('\n') || passphrase.canFind('\r') || passphrase.canFind('\0'))
+				throw new PostinoException("signWith: the passphrase can't contain line breaks or NUL");
+
+			this.signingKey = gpgKeySpec(key);
+			this.passphrase = passphrase;
+			return renew();
+		}
+
+		/// Stops signing the email. The passphrase given to signWith() is forgotten.
+		auto clearSignature()
+		{
+			this.signingKey = null;
+			this.passphrase = null;
+			return renew();
+		}
+
+		/**
+		 * Encrypts the email with OpenPGP (PGP/MIME, RFC 3156, multipart/encrypted) for every
+		 * To, Cc and Bcc recipient, and for the signing key of signWith(), if any, so that the
+		 * sender can read the copy it keeps. Only with the "pgp" configuration.
+		 *
+		 * Each recipient's key is looked up in the keyring by email address (an exact match of
+		 * the address in a user ID), or is the one given with setRecipientKey(). Keys are never
+		 * looked up on the network (WKD, keyservers): only the keyring counts. If a recipient
+		 * has no valid key, send() and save() throw and nothing is sent: no one receives a message
+		 * they can't read, and nothing is sent in clear.
+		 *
+		 * The headers (Subject included) are not encrypted. Bcc recipients are hidden recipients
+		 * (gpg --hidden-recipient): the others can see that the message is encrypted for one more key,
+		 * not whose it is.
+		 *
+		 * Params:
+		 *     enabled = false to stop encrypting
+		 *
+		 * Returns: Reference to this Email object for method chaining
+		 *
+		 * Example:
+		 * ---
+		 * email.addTo("alice@example.com")
+		 *      .signWith("sender@example.com", passphrase)
+		 *      .encrypt();
+		 * ---
+		 */
+		auto encrypt(bool enabled = true)
+		{
+			this.encrypted = enabled;
+			return renew();
+		}
+
+		/**
+		 * Uses a specific key to encrypt for a recipient, instead of the one found by its email
+		 * address: when the address is not in the user IDs of the key, or more keys have it.
+		 * Only with the "pgp" configuration.
+		 *
+		 * Params:
+		 *     address = The recipient, as given to addTo(), addCc() or addBcc()
+		 *     key = The key: its fingerprint (40 or 64 hex digits), long key ID (16 hex digits), or an email address of it
+		 *
+		 * Returns: Reference to this Email object for method chaining
+		 *
+		 * Throws: PostinoException if address or key are not valid
+		 *
+		 * Example:
+		 * ---
+		 * email.addTo("alice@example.com")
+		 *      .setRecipientKey("alice@example.com", "0123456789ABCDEF0123456789ABCDEF01234567")
+		 *      .encrypt();
+		 * ---
+		 */
+		auto setRecipientKey(string address, string key)
+		{
+			this.recipientKeys[validateEmailAddress(address)] = gpgKeySpec(key);
+			return renew();
+		}
+	}
+
 	/**
 	 * Makes the next send() or save() build a new message: new Date, Message-ID and boundaries,
 	 * and the files of attachFile() and embedFile() are read again.
@@ -493,6 +897,17 @@ class Email
 		copy.htmlBody = htmlBody;
 		copy.embeddedFiles = embeddedFiles.dup;
 		copy.attachments = attachments.dup;
+
+		version(PostinoPGP)
+		{
+			copy.gnupg = gnupg;
+			copy.trustAll = trustAll;
+			copy.signingKey = signingKey;
+			copy.passphrase = passphrase;
+			copy.encrypted = encrypted;
+			copy.recipientKeys = recipientKeys.dup;
+		}
+
 		return copy;
 	}
 
@@ -751,6 +1166,10 @@ class Email
 			content = buildMultipart("mixed", mixed);
 		}
 
+		// OpenPGP: the whole body, signed or encrypted, in one more part
+		version(PostinoPGP)
+			content = protectWithOpenPGP(content);
+
 		return result ~ content;
 	}
 
@@ -761,16 +1180,201 @@ class Email
 	}
 
 	// A MIME part (headers, empty line, body) made of other parts
-	string buildMultipart(string subtype, string[] parts)
+	string buildMultipart(string subtype, string[] parts, string parameters = string.init)
 	{
 		string boundary = randomBoundary(subtype, parts);
-		string result = "Content-Type: multipart/" ~ subtype ~ "; boundary=\"" ~ boundary ~ "\"\r\n\r\n";
+		string result = "Content-Type: multipart/" ~ subtype ~ parameters ~ "; boundary=\"" ~ boundary ~ "\"\r\n\r\n";
 
 		foreach (part; parts)
 			result ~= "--" ~ boundary ~ "\r\n" ~ part ~ "\r\n";
 
 		result ~= "--" ~ boundary ~ "--\r\n";
 		return result;
+	}
+
+	version(PostinoPGP)
+	{
+		// A key as gpg wants it: "<address>" (an exact match of the address in a user ID, not a
+		// substring) or a hex fingerprint. Nothing else: no gpg option can be passed this way.
+		static string gpgKeySpec(string key)
+		{
+			import std.ascii : isHexDigit, toUpper;
+
+			string spec = key.strip;
+
+			if (spec.canFind('@'))
+				return "<" ~ validateEmailAddress(spec) ~ ">";
+
+			if (spec.startsWith("0x") || spec.startsWith("0X"))
+				spec = spec[2 .. $];
+
+			string hex = "";
+			foreach (char c; spec)
+			{
+				if (c == ' ') continue;
+				if (!isHexDigit(c))
+					throw new PostinoException("Invalid OpenPGP key `" ~ sanitizeHeader(key) ~ "`: use an email address, a fingerprint or a long key ID");
+				hex ~= toUpper(c);
+			}
+
+			if (hex.length != 16 && hex.length != 40 && hex.length != 64)
+				throw new PostinoException("Invalid OpenPGP key `" ~ sanitizeHeader(key) ~ "`: a fingerprint has 40 or 64 hex digits, a long key ID 16");
+
+			return hex;
+		}
+
+		// The key to encrypt for a recipient: the one of setRecipientKey(), or its address
+		string recipientKey(Recipient recipient)
+		{
+			immutable address = validateEmailAddress(recipient.address);
+
+			if (auto key = address in recipientKeys)
+				return *key;
+
+			return "<" ~ address ~ ">";
+		}
+
+		// The body signed (multipart/signed) or encrypted (multipart/encrypted), as RFC 3156 says.
+		// content is a MIME part with CRLF line endings and 7-bit only (quoted-printable and base64):
+		// what is signed is exactly what is sent.
+		string protectWithOpenPGP(string content)
+		{
+			if (signingKey.length == 0 && !encrypted)
+				return content;
+
+			gnupg.ensureChecked();
+
+			string[] args = ["--batch", "--no-tty", "--status-fd", "2", "--pinentry-mode", "loopback"];
+
+			if (gnupg.homedir.length > 0)
+				args ~= ["--homedir", gnupg.homedir];
+
+			if (passphrase.length > 0)
+				args ~= ["--passphrase-fd", "0"]; // the first line of stdin, before the message
+
+			args ~= "--armor";
+
+			if (signingKey.length > 0)
+				args ~= ["--local-user", signingKey];
+
+			if (encrypted) {
+				// Keys only from the keyring: gpg would otherwise look up the missing ones on the
+				// recipients' domains (WKD), telling them who is writing to whom
+				args ~= "--no-auto-key-locate";
+
+				if (trustAll)
+					args ~= ["--trust-model", "always"];
+
+				args ~= signingKey.length > 0 ? ["--sign", "--encrypt"] : ["--encrypt"];
+
+				foreach (recipient; to ~ cc)
+					args ~= ["--recipient", recipientKey(recipient)];
+
+				foreach (recipient; bcc)
+					args ~= ["--hidden-recipient", recipientKey(recipient)];
+
+				// The sender's copy, e.g. in the Sent folder
+				if (signingKey.length > 0)
+					args ~= ["--recipient", signingKey];
+			}
+			else args ~= "--detach-sign";
+
+			const(ubyte)[] input = cast(const(ubyte)[])(passphrase.length > 0 ? passphrase ~ "\n" ~ content : content);
+			auto result = runGpg(gnupg.executable, args, input, gnupg.timeout);
+
+			if (result.exitCode != 0 || result.output.length == 0)
+				throw new PostinoException((encrypted ? "OpenPGP encryption failed: " : "OpenPGP signature failed: ") ~ gpgFailure(result));
+
+			// Armored text, with CRLF line endings as every line of the message
+			string armored = (cast(string)result.output.idup).replace("\r\n", "\n").replace("\n", "\r\n");
+
+			if (encrypted) {
+				string versionPart = "Content-Type: application/pgp-encrypted\r\n"
+					~ "Content-Description: PGP/MIME version identification\r\n\r\n"
+					~ "Version: 1\r\n";
+
+				string encryptedPart = "Content-Type: application/octet-stream; name=\"encrypted.asc\"\r\n"
+					~ "Content-Description: OpenPGP encrypted message\r\n"
+					~ "Content-Disposition: inline; filename=\"encrypted.asc\"\r\n\r\n"
+					~ armored;
+
+				return buildMultipart("encrypted", [versionPart, encryptedPart], "; protocol=\"application/pgp-encrypted\"");
+			}
+
+			string signaturePart = "Content-Type: application/pgp-signature; name=\"signature.asc\"\r\n"
+				~ "Content-Description: OpenPGP digital signature\r\n"
+				~ "Content-Disposition: attachment; filename=\"signature.asc\"\r\n\r\n"
+				~ armored;
+
+			return buildMultipart("signed", [content, signaturePart],
+				"; micalg=" ~ micalg(result) ~ ";\r\n protocol=\"application/pgp-signature\"");
+		}
+
+		// micalg of multipart/signed: the hash algorithm gpg used, from SIG_CREATED
+		static string micalg(GpgResult result)
+		{
+			static immutable string[string] names = [
+				"1" : "pgp-md5", "2" : "pgp-sha1", "3" : "pgp-ripemd160",
+				"8" : "pgp-sha256", "9" : "pgp-sha384", "10" : "pgp-sha512", "11" : "pgp-sha224"
+			];
+
+			foreach (line; result.status)
+			{
+				auto fields = line.split(" ");
+
+				if (fields.length > 3 && fields[0] == "SIG_CREATED")
+					if (auto name = fields[3] in names)
+						return *name;
+			}
+
+			throw new PostinoException("OpenPGP signature failed: unknown hash algorithm");
+		}
+
+		// Why gpg failed, from its status lines
+		string gpgFailure(GpgResult result)
+		{
+			static immutable reasons = [
+				"0" : "not found or not usable", "1" : "not found", "2" : "ambiguous: more keys match, use setRecipientKey()",
+				"3" : "it can't be used for this", "4" : "revoked", "5" : "expired", "9" : "the secret key is missing",
+				"10" : "not trusted in the keyring (sign it, or use trustAllKeys())", "13" : "disabled"
+			];
+
+			string reason(string code) { if (auto r = code in reasons) return *r; return "code " ~ code; }
+
+			bool needsPassphrase = false;
+
+			foreach (line; result.status)
+			{
+				auto fields = line.split(" ");
+
+				if (fields.length >= 3 && fields[0] == "INV_RECP")
+					return "no usable key for " ~ fields[2 .. $].join(" ") ~ ": " ~ reason(fields[1]);
+
+				if (fields.length >= 3 && fields[0] == "INV_SGNR")
+					return "no usable signing key " ~ fields[2 .. $].join(" ") ~ ": " ~ reason(fields[1]);
+
+				if (fields[0] == "NO_SGNR")
+					return "no signing key " ~ fields[1 .. $].join(" ");
+
+				if (fields[0] == "NEED_PASSPHRASE")
+					needsPassphrase = true;
+
+				// FAILURE <where> <gpg-error>: the code is in the low 16 bits
+				if (fields.length >= 3 && fields[0] == "FAILURE")
+				{
+					try {
+						immutable code = fields[2].to!uint & 0xFFFF;
+						if (code == 11) return "wrong passphrase for the signing key";
+					}
+					catch (Exception) { }
+				}
+			}
+
+			if (needsPassphrase && passphrase.length == 0)
+				return "the signing key needs a passphrase: pass it to signWith()";
+
+			return result.lastError;
+		}
 	}
 
 	string buildTextPart(string mimeType, string text)
@@ -1338,6 +1942,11 @@ class Email
 					lineLength = 0;
 				}
 
+				// "From " at the start of a line, also after a soft line break, is encoded: mbox files
+				// write it as ">From ", which would break an OpenPGP signature (RFC 3156)
+				if (lineLength == 0 && c == 'F' && line[i .. $].startsWith("From "))
+					encoded = "=46";
+
 				encodedLine ~= encoded;
 				lineLength += encoded.length;
 			}
@@ -1465,6 +2074,16 @@ class Email
 	string htmlBody;
 
 	string builtMessage;
+
+	version(PostinoPGP)
+	{
+		GnuPG gnupg;
+		bool trustAll;
+		string signingKey;          // as gpg wants it: <address> or hex fingerprint
+		string passphrase;
+		bool encrypted;
+		string[string] recipientKeys;
+	}
 
 }
 
@@ -1738,6 +2357,13 @@ unittest
 	assert(Email.encodeQuotedPrintable("è") == "=C3=A8\r\n");
 	assert(Email.encodeQuotedPrintable("one\ntwo\r\nthree") == "one\r\ntwo\r\nthree\r\n");
 	assert(Email.encodeQuotedPrintable("trailing space ") == "trailing space=20\r\n");
+	// "From " at the start of a line is encoded, for mbox files and OpenPGP signatures (RFC 3156)
+	assert(Email.encodeQuotedPrintable("From me\nFrom\nsent From x") == "=46rom me\r\nFrom\r\nsent From x\r\n");
+
+	// Also when a soft line break puts it at the start of a line
+	foreach (n; 60 .. 90)
+		foreach (line; Email.encodeQuotedPrintable("x".replicate(n) ~ " From here From there").split("\r\n"))
+			assert(!line.startsWith("From ") && line.length <= 76, line);
 
 	string longLine = "";
 	foreach (i; 0 .. 500) longLine ~= "è<a href=\"x\">";
@@ -2472,4 +3098,360 @@ unittest
 	assert(email.getMimeType("Report.PDF") == "application/pdf");
 	assert(email.getMimeType("clip.ts") == "video/mp2t");
 	assert(email.getMimeType("noext") == "application/octet-stream");
+}
+
+version(PostinoPGP) version(unittest)
+{
+	// A keyring for the tests, made once: sender (passphrase "secret"), alice, bob and carol (no passphrase),
+	// plus a second one with only the public key of alice, that it does not trust.
+	struct TestKeyrings
+	{
+		string home;
+		string untrusted;
+		string aliceFingerprint;
+	}
+
+	__gshared TestKeyrings testKeyringsData;
+
+	// A temporary home directory. Under /tmp on Posix: gpg-agent puts its socket there,
+	// and a socket path can't be longer than about 100 characters (macOS tempDir is long)
+	string makeGpgHome()
+	{
+		import std.file : mkdirRecurse, setAttributes;
+		import std.uuid : randomUUID;
+
+		version(Posix) string home = "/tmp/postino-gpg-" ~ randomUUID().toString()[0 .. 8];
+		else string home = buildPath(tempDir, "postino-gpg-" ~ randomUUID().toString()[0 .. 8]);
+
+		mkdirRecurse(home);
+		version(Posix) setAttributes(home, octal!700);
+		return home;
+	}
+
+	import std.conv : octal;
+
+	// gpg on a test keyring. pinentry is never started: loopback, or cancel when no secret key is needed
+	GpgResult gpgTest(string home, string[] args, const(ubyte)[] input = null, string pinentry = "loopback")
+	{
+		return runGpg("gpg", ["--batch", "--no-tty", "--status-fd", "2", "--pinentry-mode", pinentry, "--homedir", home] ~ args, input, 120.seconds);
+	}
+
+	TestKeyrings testKeyrings()
+	{
+		if (testKeyringsData.home.length > 0)
+			return testKeyringsData;
+
+		TestKeyrings k;
+		k.home = makeGpgHome();
+		k.untrusted = makeGpgHome();
+
+		void generate(string uid, string pass)
+		{
+			auto r = gpgTest(k.home, ["--passphrase", pass, "--quick-gen-key", uid, "default", "default", "never"]);
+			assert(r.exitCode == 0, r.lastError);
+		}
+
+		generate("Sender <sender@example.com>", "secret");
+		generate("Alice <alice@example.com>", "");
+		generate("Bob <bob@example.com>", "");
+		generate("Carol <carol@example.com>", "");
+
+		auto list = gpgTest(k.home, ["--with-colons", "--list-keys", "<alice@example.com>"]);
+		foreach (line; (cast(string)list.output).splitLines)
+			if (line.startsWith("fpr:")) { k.aliceFingerprint = line.split(":")[9]; break; }
+
+		assert(k.aliceFingerprint.length == 40);
+
+		auto exported = gpgTest(k.home, ["--export", "<alice@example.com>"]);
+		assert(gpgTest(k.untrusted, ["--import"], exported.output).exitCode == 0);
+
+		testKeyringsData = k;
+		return k;
+	}
+
+	shared static ~this()
+	{
+		import std.file : rmdirRecurse;
+		import std.process : execute;
+
+		foreach (home; [testKeyringsData.home, testKeyringsData.untrusted])
+		{
+			if (home.length == 0) continue;
+			try execute(["gpgconf", "--homedir", home, "--kill", "all"]); catch (Exception) { }
+			try rmdirRecurse(home); catch (Exception) { }
+		}
+	}
+
+	// The parts of the first multipart entity in message, exactly as they are between the boundaries
+	string[] multipartParts(string message)
+	{
+		immutable start = message.indexOf("boundary=\"") + "boundary=\"".length;
+		immutable boundary = message[start .. message.indexOf('"', start)];
+		immutable first = message.indexOf("\r\n--" ~ boundary ~ "\r\n");
+
+		auto pieces = message[first .. $].split("\r\n--" ~ boundary);
+		assert(pieces[$ - 1].startsWith("--"));
+		return pieces[1 .. $ - 1].map!(p => p[2 .. $]).array; // without the CRLF after the boundary line
+	}
+
+	// The body of a part: everything after the empty line
+	string partBody(string part)
+	{
+		return part[part.indexOf("\r\n\r\n") + 4 .. $];
+	}
+
+	Email testEmail()
+	{
+		return new Email()
+			.setGnuPG("gpg", testKeyrings().home)
+			.setFrom("sender@example.com", "Sender")
+			.addTo("alice@example.com", "Alice")
+			.setSubject("Secret plans")
+			.setPlainTextBody("From the top of the hill\nthe plan is ready.")
+			.setHtmlBody("<p>The plan is <b>ready</b>.</p>")
+			.addAttachment("a,b\n1,2\n".representation, "text/csv", "plan.csv");
+	}
+
+	bool hasStatus(GpgResult r, string keyword)
+	{
+		return r.status.any!(s => s.startsWith(keyword ~ " ") || s == keyword);
+	}
+}
+
+// checkGnuPG(): the version of a working gpg, a clear error for a missing gpg or home directory
+version(PostinoPGP) unittest
+{
+	string ver = checkGnuPG();
+	assert(ver.length > 0 && (ver[0] >= '2'), ver);
+	assert(checkGnuPG("gpg", testKeyrings().home) == ver);
+
+	assert(collectExceptionMsg!PostinoException(checkGnuPG("/nonexistent/postino/gpg")).startsWith("Can't run GnuPG"));
+	assert(collectExceptionMsg!PostinoException(checkGnuPG("gpg", "/nonexistent/postino/home")).startsWith("GnuPG home directory not found"));
+	version(Posix) assert(collectExceptionMsg!PostinoException(checkGnuPG("/bin/sh")).length > 0); // not GnuPG
+	assertThrown!PostinoException(checkGnuPG(""));
+	assertThrown!PostinoException(new Email().setGnuPG(""));
+
+	// send() and save() check it too, before running gpg for real
+	auto email = new Email().setGnuPG("/nonexistent/postino/gpg").setFrom("sender@example.com").addTo("alice@example.com").encrypt();
+	assert(collectExceptionMsg!PostinoException(email.build()).startsWith("Can't run GnuPG"));
+
+	// The version line of GnuPG builds with a name of their own (GPG Suite on macOS), and of programs that are not GnuPG
+	version(Posix)
+	{
+		import std.file : setAttributes;
+
+		string fakeGpg(string versionLine)
+		{
+			string path = tempFile("gpg.sh");
+			write(path, "#!/bin/sh\necho '" ~ versionLine ~ "'\necho 'libgcrypt 1.10.1'\n");
+			setAttributes(path, octal!755);
+			return path;
+		}
+
+		string macGpg = fakeGpg("gpg (GnuPG/MacGPG2) 2.2.41");
+		string oldGpg = fakeGpg("gpg (GnuPG) 2.0.22");
+		string notGpg = fakeGpg("something 2.4.0");
+		scope(exit) { remove(macGpg); remove(oldGpg); remove(notGpg); }
+
+		assert(checkGnuPG(macGpg) == "2.2.41");
+
+		// A gpg that never answers is stopped after the timeout
+		string slowGpg = tempFile("slow-gpg.sh");
+		write(slowGpg, "#!/bin/sh\nexec sleep 30\n");
+		setAttributes(slowGpg, octal!755);
+		scope(exit) remove(slowGpg);
+
+		import std.datetime.stopwatch : StopWatch, AutoStart;
+		import core.time : msecs;
+
+		auto sw = StopWatch(AutoStart.yes);
+		auto slow = collectExceptionMsg!PostinoException(checkGnuPG(slowGpg, null, 500.msecs));
+		assert(slow.startsWith("GnuPG did not answer within 500 ms"), slow);
+		assert(sw.peek < 10.seconds);
+
+		assertThrown!PostinoException(checkGnuPG("gpg", null, Duration.zero));
+		assertThrown!PostinoException(new Email().setGnuPG("gpg", null, -1.seconds));
+		assert(collectExceptionMsg!PostinoException(checkGnuPG(oldGpg)).canFind("too old"));
+		assert(collectExceptionMsg!PostinoException(checkGnuPG(notGpg)).canFind("is not GnuPG"));
+	}
+}
+
+// Keys: an email address (exact match, <address>), a fingerprint or a long key ID. Nothing that gpg could read as an option
+version(PostinoPGP) unittest
+{
+	assert(Email.gpgKeySpec("alice@example.com") == "<alice@example.com>");
+	assert(Email.gpgKeySpec(" info@città.it ") == "<info@xn--citt-3na.it>");
+	assert(Email.gpgKeySpec("0123 4567 89ab CDEF 0123  4567 89AB CDEF 0123 4567") == "0123456789ABCDEF0123456789ABCDEF01234567");
+	assert(Email.gpgKeySpec("0x0123456789abcdef") == "0123456789ABCDEF");
+
+	assertThrown!PostinoException(Email.gpgKeySpec("-o /tmp/x"));
+	assertThrown!PostinoException(Email.gpgKeySpec("--homedir"));
+	assertThrown!PostinoException(Email.gpgKeySpec("Alice"));
+	assertThrown!PostinoException(Email.gpgKeySpec("89ABCDEF"));   // short key IDs collide: refused
+	assertThrown!PostinoException(Email.gpgKeySpec(""));
+	assertThrown!PostinoException(Email.gpgKeySpec("<alice@example.com>"));
+	assertThrown!PostinoException(new Email().signWith("alice@example.com", "line\nbreak"));
+	assertThrown!PostinoException(new Email().setRecipientKey("not an address", "alice@example.com"));
+
+	// Without signWith() or encrypt() the message is the same as without the pgp configuration
+	string message = new Email().setFrom("a@example.com").addTo("b@example.com").setPlainTextBody("Hi").build();
+	assert(!message.canFind("pgp"));
+}
+
+// signWith(): multipart/signed, the signature is valid for exactly the part that is sent
+version(PostinoPGP) unittest
+{
+	string message = testEmail().signWith("sender@example.com", "secret").build();
+	string headers = headersOf(message);
+
+	assert(headers.canFind("Content-Type: multipart/signed; micalg=pgp-sha"));
+	assert(headers.canFind("protocol=\"application/pgp-signature\""));
+	assert(headers.canFind("\r\nSubject: Secret plans\r\n"));
+
+	auto parts = multipartParts(message);
+	assert(parts.length == 2);
+	assert(parts[0].startsWith("Content-Type: multipart/mixed;"));
+	assert(parts[0].canFind("=46rom the top of the hill"));
+	assert(parts[1].startsWith("Content-Type: application/pgp-signature;"));
+
+	string signature = partBody(parts[1]);
+	assert(signature.startsWith("-----BEGIN PGP SIGNATURE-----\r\n"));
+	assert(!signature.replace("\r\n", "").canFind("\n"));
+
+	string sigFile = tempFile("signature.asc");
+	scope(exit) remove(sigFile);
+	write(sigFile, signature);
+
+	auto verified = gpgTest(testKeyrings().home, ["--verify", sigFile, "-"], parts[0].representation, "cancel");
+	assert(verified.exitCode == 0 && hasStatus(verified, "GOODSIG"), verified.status.join("\n"));
+
+	// The micalg is the hash of the signature
+	string micalgName = headers[headers.indexOf("micalg=") + 7 .. $];
+	micalgName = micalgName[0 .. micalgName.indexOf(";")];
+	auto sigCreated = verified.status.filter!(s => s.startsWith("VALIDSIG")).front.split(" ");
+	assert(Email.micalg(GpgResult(0, null, ["SIG_CREATED D 22 " ~ sigCreated[8] ~ " 00"])) == micalgName);
+
+	// A changed part is not valid any more
+	auto tampered = gpgTest(testKeyrings().home, ["--verify", sigFile, "-"], parts[0].replace("ready", "late").representation, "cancel");
+	assert(tampered.exitCode != 0 && hasStatus(tampered, "BADSIG"));
+
+	// The same message for send() and save()
+	auto email = testEmail().signWith("sender@example.com", "secret");
+	assert(email.build() is email.build());
+}
+
+// Passphrase: missing or wrong, a clear error and never a prompt
+version(PostinoPGP) unittest
+{
+	import std.process : execute;
+
+	// The gpg-agent remembers a passphrase once used: forget it
+	void forget() { execute(["gpgconf", "--homedir", testKeyrings().home, "--reload", "gpg-agent"]); }
+
+	forget();
+	auto missing = collectExceptionMsg!PostinoException(testEmail().signWith("sender@example.com").build());
+	assert(missing.canFind("needs a passphrase"), missing);
+
+	forget();
+	auto wrong = collectExceptionMsg!PostinoException(testEmail().signWith("sender@example.com", "wrong").build());
+	assert(wrong.canFind("wrong passphrase"), wrong);
+
+	auto noKey = collectExceptionMsg!PostinoException(testEmail().signWith("nobody@example.com").build());
+	assert(noKey.startsWith("OpenPGP signature failed") && noKey.canFind("nobody@example.com"), noKey);
+
+	// A key without passphrase needs none. Given anyway, gpg reads it and it is not signed as part of the message
+	assertNotThrown(testEmail().setFrom("alice@example.com").signWith("alice@example.com").build());
+
+	string message = testEmail().setFrom("alice@example.com").signWith("alice@example.com", "unneeded").build();
+	auto parts = multipartParts(message);
+	string sigFile = tempFile("unneeded.asc");
+	scope(exit) remove(sigFile);
+	write(sigFile, partBody(parts[1]));
+	assert(hasStatus(gpgTest(testKeyrings().home, ["--verify", sigFile, "-"], parts[0].representation, "cancel"), "GOODSIG"));
+}
+
+// encrypt() with signWith(): multipart/encrypted, readable by every recipient and by the sender, Bcc hidden
+version(PostinoPGP) unittest
+{
+	auto email = testEmail()
+		.addCc("carol@example.com")
+		.addBcc("bob@example.com")
+		.signWith("sender@example.com", "secret")
+		.encrypt();
+
+	string message = email.build();
+	string headers = headersOf(message);
+
+	assert(headers.canFind("Content-Type: multipart/encrypted; protocol=\"application/pgp-encrypted\";"));
+	assert(headers.canFind("\r\nTo: Alice <alice@example.com>\r\n"));
+	assert(!message.canFind("bob@example.com"));
+	assert(!message.canFind("ready") && !message.canFind("plan.csv")); // body and attachment name are encrypted
+	assert(!message.canFind("multipart/mixed"));
+
+	auto parts = multipartParts(message);
+	assert(parts.length == 2);
+	assert(parts[0].startsWith("Content-Type: application/pgp-encrypted\r\n"));
+	assert(partBody(parts[0]) == "Version: 1\r\n");
+	assert(parts[1].startsWith("Content-Type: application/octet-stream; name=\"encrypted.asc\"\r\n"));
+
+	string armored = partBody(parts[1]);
+	assert(armored.startsWith("-----BEGIN PGP MESSAGE-----\r\n"));
+
+	// Four keys: alice, carol, the sender's copy, and bob hidden (key ID 0)
+	auto packets = gpgTest(testKeyrings().home, ["--list-packets"], armored.representation, "cancel");
+	auto keyIds = (cast(string)packets.output).splitLines.filter!(l => l.startsWith(":pubkey enc packet:")).array;
+	assert(keyIds.length == 4, keyIds.join("\n"));
+	assert(keyIds.count!(l => l.endsWith("keyid 0000000000000000")) == 1);
+
+	// Decrypted (here with the sender's key): the signed MIME body, the same as without encryption
+	auto decrypted = gpgTest(testKeyrings().home, ["--passphrase", "secret", "--try-secret-key", "<sender@example.com>", "--decrypt"], armored.representation);
+	assert(decrypted.exitCode == 0, decrypted.lastError);
+	assert(hasStatus(decrypted, "DECRYPTION_OKAY") && hasStatus(decrypted, "GOODSIG"), decrypted.status.join("\n"));
+
+	string inner = cast(string)decrypted.output;
+	assert(inner.startsWith("Content-Type: multipart/mixed;"));
+	assert(inner.canFind("Content-Type: text/plain; charset=\"UTF-8\"\r\n"));
+	assert(inner.canFind("filename=\"plan.csv\""));
+
+	// clone() keeps key, passphrase and encryption
+	assert(headersOf(email.clone().build()).canFind("multipart/encrypted"));
+	assert(!headersOf(email.clone().encrypt(false).clearSignature().build()).canFind("pgp"));
+}
+
+// encrypt() without signWith(): no sender's copy, nothing to unlock
+version(PostinoPGP) unittest
+{
+	string message = testEmail().encrypt().build();
+	string armored = partBody(multipartParts(message)[1]);
+
+	auto packets = gpgTest(testKeyrings().home, ["--list-packets"], armored.representation, "cancel");
+	assert((cast(string)packets.output).splitLines.count!(l => l.startsWith(":pubkey enc packet:")) == 1);
+
+	auto decrypted = gpgTest(testKeyrings().home, ["--decrypt"], armored.representation);
+	assert(decrypted.exitCode == 0 && !hasStatus(decrypted, "GOODSIG"));
+	assert((cast(string)decrypted.output).canFind("Content-Type: multipart/mixed;"));
+}
+
+// A recipient without a valid key: nothing is built, the error names the recipient
+version(PostinoPGP) unittest
+{
+	// Not found in the keyring, and not looked up on the network (WKD): code 1, not found
+	auto msg = collectExceptionMsg!PostinoException(testEmail().addCc("nobody@example.com").encrypt().build());
+	assert(msg == "OpenPGP encryption failed: no usable key for <nobody@example.com>: not found", msg);
+
+	// A substring of an address is not a match: <lice@example.com> is not alice's key
+	assertThrown!PostinoException(testEmail().clearTo().addTo("lice@example.com").encrypt().build());
+
+	// setRecipientKey(): another address, alice's key
+	string message = testEmail().clearTo().addTo("alias@example.com")
+		.setRecipientKey("alias@example.com", testKeyrings().aliceFingerprint).encrypt().build();
+	assert(headersOf(message).canFind("multipart/encrypted"));
+
+	// A key that the keyring does not trust: refused, unless trustAllKeys()
+	auto untrusted = testEmail().setGnuPG("gpg", testKeyrings().untrusted).encrypt();
+	auto notTrusted = collectExceptionMsg!PostinoException(untrusted.build());
+	assert(notTrusted.canFind("not trusted") && notTrusted.canFind("trustAllKeys()"), notTrusted);
+	assertNotThrown(untrusted.trustAllKeys().build());
+	assert(untrusted.clone().trustAll);
+	assertThrown!PostinoException(untrusted.trustAllKeys(false).build());
 }

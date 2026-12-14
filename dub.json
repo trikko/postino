@@ -11,5 +11,18 @@
 	"-ddoxFilterArgs": [
 		"--min-protection=Public",
 		"--only-documented"
+	],
+	"configurations": [
+		{
+			"name": "library",
+			"targetType": "library"
+		},
+		{
+			"name": "pgp",
+			"targetType": "library",
+			"versions": [
+				"PostinoPGP"
+			]
+		}
 	]
 }

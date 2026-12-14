@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<html>
+	<head>
+		<meta charset="UTF-8"/>
+		<meta name="viewport" content="width=device-width, initial-scale=1.0, minimum-scale=1.0"/>
+		<title>Function Email.signWith</title>
+		<link rel="stylesheet" href="../css/style.min.css"/>
+		<script type="text/javascript" src="../js/script.min.js"></script>
+	</head>
+	<body onload="setupDdox();">
+		<header></header>
+		<nav id="main-nav">
+			<div>
+				<noscript>
+					<p style="color: red">The search functionality needs JavaScript enabled</p>
+				</noscript>
+				<div id="symbolSearchPane" style="display: none">
+					<form action="#" method="GET">
+						<input id="symbolSearch" type="text" name="q" placeholder="Search for symbols" autocomplete="off" onchange="performSymbolSearch(24);" onkeypress="this.onchange();" onpaste="this.onchange();" oninput="this.onchange();" autofocus/>
+					</form>
+					<ul id="symbolSearchResults" class="symbolList" style="display: none"></ul><script type="application/javascript" src="../symbols.js"></script><script type="application/javascript">var symbolSearchRootDir = "../";
+document.getElementById('symbolSearchPane').style.display = 'block';</script>
+				</div>
+				<ul class="tree-view">
+					<li>
+						<a class="module selected" href="../postino.html">postino</a>
+				<ul class="tree-view">
+				<li class="tree-view collapsed">
+					<a class="toLower(to!string(Function))" href="../postino/checkGnuPG.html">checkGnuPG</a>
+				</li>
+				<li class="tree-view collapsed">
+					<a class="toLower(to!string(EnumMember))" href="../postino/defaultGnuPGTimeout.html">defaultGnuPGTimeout</a>
+				</li>
+				<li class="tree-view collapsed">
+					<a class="toLower(to!string(Class))" href="../postino/Email.html">Email</a>
+				</li>
+				<li class="tree-view collapsed">
+					<a class="toLower(to!string(Struct))" href="../postino/OAuth2.html">OAuth2</a>
+				</li>
+				<li class="tree-view collapsed">
+					<a class="toLower(to!string(Class))" href="../postino/PostinoException.html">PostinoException</a>
+				</li>
+				</ul>
+					</li>
+				</ul>
+			</div>
+			<p id="main-nav-footer">
+				Built with<a href="https://github.com/MartinNowak/scod">scod</a>
+			</p>
+		</nav>
+		<div id="main-contents">
+			<div>
+				<h1>Function Email.signWith</h1><p>Signs the email with OpenPGP (PGP/MIME, RFC 3156): multipart/signed, or signed and
+ encrypted together with encrypt(). The headers (From, To, Subject, ...) are not signed:
+ the body, the embedded files and the attachments are.
+ Only with the "pgp" configuration.
+</p>
+				<div class="prototype">
+					<code class="lang-d">
+						<div class="single-prototype">
+				<a href="../postino/Email.html"><span class="typ">Email</span></a> <span class="pln">signWith</span><span class="pun">(</span>
+				<br/>&nbsp;&nbsp;<span class="typ">string</span> <span class="pln">key</span><span class="pun">,</span>
+				<br/>
+				&nbsp;&nbsp;<span class="typ">string</span> <span class="pln">passphrase</span> <span class="pun">=</span> <span class="kwd">null</span>
+				<br/>
+				<span class="pun">)</span><span class="pln"> </span><span class="kwd">return</span><span class="pun">;</span>
+						</div>
+					</code>
+				</div>
+				<section><p>The key must be in the keyring, with its secret part. gpg never asks for the passphrase:
+ pass it here if the key has one and the gpg-agent does not have it already, or send()
+ and save() throw. The passphrase is kept in this object until it is destroyed.
+</p>
+</section>
+<section><h2>Parameters</h2>
+<table><col class="caption"><tr><th>Name</th><th>Description</th></tr>
+<tr><td id="key">key</td><td> The signing key: an email address of one of its user IDs, or its
+           fingerprint (40 or 64 hex digits) or long key ID (16 hex digits)</td></tr>
+<tr><td id="passphrase">passphrase</td><td> The passphrase of the key, if it has one</td></tr>
+</table>
+</section>
+<section><h2>Returns</h2>
+<p>Reference to this Email object for method chaining
+</p>
+</section>
+<section><h2>Throws</h2>
+<p>PostinoException if key is not an email address, a fingerprint or a long key ID,
+         or if the passphrase contains a line break or NUL
+</p>
+</section>
+<section><h2>Example</h2>
+<pre class="code"><code class="lang-d"><span class="pln">email<wbr/></span><span class="pun">.</span><span class="pln">setFrom</span><span class="pun">(</span><span class="str">"sender@example.com"</span><span class="pun">)
+     <wbr/>.</span><span class="pln">signWith</span><span class="pun">(</span><span class="str">"sender@example.com"</span><span class="pun">, <a href="../postino/Email.signWith.html#passphrase"></span><span class="pln">passphrase</span></a><span class="pun">);</span></code></pre>
+</section>
+
+			</div>
+			<footer>
+				<div id="license-info">
+					
+				</div>
+			</footer>
+		</div>
+	</body>
+</html>

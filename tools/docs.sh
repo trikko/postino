@@ -7,7 +7,8 @@
 set -e
 cd "$(dirname "$0")/.."
 
-dub build -q -b ddox
+# the pgp configuration: its methods are in the reference too
+dub build -q -b ddox --config=pgp
 dub run -q scod -- generate-html --navigation-type=DeclarationTree \
     --sitemap-url=https://trikko.github.io/postino/ docs.json docs
 rm -f docs.json __dummy.html

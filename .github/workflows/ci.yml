@@ -25,6 +25,9 @@ jobs:
       - name: Unit tests
         run: dub test
 
+      - name: Unit tests, pgp configuration
+        run: dub test --config=pgp
+
       - name: End-to-end tests (Mailpit in docker)
         run: tests/mailpit.sh
 
@@ -38,8 +41,14 @@ jobs:
         with:
           compiler: ldc-latest
 
+      - name: Install GnuPG
+        run: brew install gnupg
+
       - name: Build
         run: dub build
 
       - name: Unit tests
         run: dub test
+
+      - name: Unit tests, pgp configuration
+        run: dub test --config=pgp
