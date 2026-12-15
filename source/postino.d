@@ -1353,6 +1353,9 @@ class Email
 				if (fields.length >= 3 && fields[0] == "INV_SGNR")
 					return "no usable signing key " ~ fields[2 .. $].join(" ") ~ ": " ~ reason(fields[1]);
 
+				if (fields.length >= 2 && fields[0] == "BAD_PASSPHRASE")
+					return "wrong passphrase for the signing key";
+
 				if (fields[0] == "NO_SGNR")
 					return "no signing key " ~ fields[1 .. $].join(" ");
 
