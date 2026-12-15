@@ -297,6 +297,7 @@ Email signWith(string key, string passphrase = string.init);
 Email clearSignature();
 Email encrypt(bool enabled = true);
 Email setRecipientKey(string address, string key);
+Email clearRecipientKeys();
 Email trustAllKeys(bool enabled = true);
 string checkGnuPG(string executable = "gpg", string homedir = string.init, Duration timeout = defaultGnuPGTimeout);   // a function, not a method
 ```
@@ -312,7 +313,7 @@ string checkGnuPG(string executable = "gpg", string homedir = string.init, Durat
 - Bcc recipients are hidden recipients (`--hidden-recipient`): the others see that there is one more key, not whose.
 - If gpg does not finish within the timeout of `setGnuPG` (one minute by default; e.g. a key on a smartcard waiting for a touch, a stuck gpg-agent), it is killed and `send`/`save` throw `PostinoException`: they never wait forever. `import core.time : seconds;` for `20.seconds`.
 - Not protected: the headers (From, To, Cc, Subject, Date, custom headers) are neither signed nor encrypted.
-- `clone()` copies the gpg settings, key, passphrase and encryption. `clearSignature()` forgets the key and the passphrase; `encrypt(false)` stops encrypting.
+- `clone()` copies the gpg settings, key, passphrase and encryption. `clearSignature()` forgets the key and the passphrase; `encrypt(false)` stops encrypting; `clearRecipientKeys()` removes mappings added with `setRecipientKey()`.
 - In every configuration, a line of a body that starts with `From ` is written in quoted-printable as `=46rom `, so that mbox files can't change it to `>From ` and break the signature.
 
 ```d

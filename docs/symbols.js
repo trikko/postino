@@ -16,6 +16,7 @@ var symbols = [
 {name: 'postino.Email.clearCc', kind: "functiondeclaration", path: './postino/Email.clearCc.html', attributes: ["auto", "return", "pure", "nothrow", "nogc", "safe"]},
 {name: 'postino.Email.clearEmbeddedFiles', kind: "functiondeclaration", path: './postino/Email.clearEmbeddedFiles.html', attributes: ["auto", "return", "pure", "nothrow", "nogc", "safe"]},
 {name: 'postino.Email.clearHeaders', kind: "functiondeclaration", path: './postino/Email.clearHeaders.html', attributes: ["auto", "return", "pure", "nothrow", "nogc", "safe"]},
+{name: 'postino.Email.clearRecipientKeys', kind: "functiondeclaration", path: './postino/Email.clearRecipientKeys.html', attributes: ["auto", "return", "pure", "nothrow", "nogc", "safe"]},
 {name: 'postino.Email.clearSignature', kind: "functiondeclaration", path: './postino/Email.clearSignature.html', attributes: ["auto", "return", "pure", "nothrow", "nogc", "safe"]},
 {name: 'postino.Email.clearTo', kind: "functiondeclaration", path: './postino/Email.clearTo.html', attributes: ["auto", "return", "pure", "nothrow", "nogc", "safe"]},
 {name: 'postino.Email.clone', kind: "functiondeclaration", path: './postino/Email.clone.html', attributes: []},

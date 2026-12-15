@@ -290,6 +290,7 @@ new Email()
 | `clearSignature()` | Stop signing |
 | `encrypt(enabled?)` | Encrypt for every To, Cc and Bcc recipient, and for the signing key |
 | `setRecipientKey(address, key)` | The key of a recipient, when it isn't found by its address |
+| `clearRecipientKeys()` | Remove the recipient-key mappings added with `setRecipientKey()` |
 | `trustAllKeys(enabled?)` | Encrypt also for keys the keyring doesn't consider valid |
 | `checkGnuPG(executable?, homedir?, timeout?)` | Function, not a method: check at startup that gpg runs and is recent enough (send and save do it anyway) |
 

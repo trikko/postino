@@ -136,9 +136,9 @@ that uses `std.net.curl`.
     valid access token. Same TLS rules as `send`.
 
 17. **OpenPGP only with the `pgp` configuration.** `setGnuPG`, `signWith`,
-    `encrypt`, `setRecipientKey`, `trustAllKeys` and `checkGnuPG` exist only
-    with `"subConfigurations": {"postino": "pgp"}` in the program's
-    `dub.json`, and need GnuPG 2.1.12+ installed. It is PGP/MIME, not S/MIME.
+    `encrypt`, `setRecipientKey`, `clearRecipientKeys`, `trustAllKeys` and
+    `checkGnuPG` exist only with `"subConfigurations": {"postino": "pgp"}` in
+    the program's `dub.json`, and need GnuPG 2.1.12+ installed. It is PGP/MIME, not S/MIME.
     Keys come only from the keyring, never from the network.
     postino runs `gpg` itself (`gpg` from the PATH, or the path given to
     `setGnuPG(executable, homedir, timeout)`; gpg slower than the timeout,
