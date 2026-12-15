@@ -840,6 +840,13 @@ class Email
 			this.recipientKeys[recipientKeyMapKey(address)] = gpgKeySpec(key);
 			return renew();
 		}
+
+		/// Removes every recipient key mapping added with setRecipientKey().
+		auto clearRecipientKeys()
+		{
+			this.recipientKeys = null;
+			return renew();
+		}
 	}
 
 	/**
@@ -3461,10 +3468,14 @@ version(PostinoPGP) unittest
 		.setRecipientKey("alias@example.com", testKeyrings().aliceFingerprint).encrypt().build();
 	assert(headersOf(message).canFind("multipart/encrypted"));
 
-	// Recipient-key mapping is case-insensitive for the ASCII domain
+	// Recipient-key mapping is case-insensitive for the ASCII domain, and can be cleared
 	string mapped = testEmail().clearTo().addTo("alias@example.com")
 		.setRecipientKey("alias@EXAMPLE.COM", testKeyrings().aliceFingerprint).encrypt().build();
 	assert(headersOf(mapped).canFind("multipart/encrypted"));
+
+	auto cleared = testEmail().clearTo().addTo("alias@example.com")
+		.setRecipientKey("alias@example.com", testKeyrings().aliceFingerprint).clearRecipientKeys();
+	assertThrown!PostinoException(cleared.encrypt().build());
 
 	// A key that the keyring does not trust: refused, unless trustAllKeys()
 	auto untrusted = testEmail().setGnuPG("gpg", testKeyrings().untrusted).encrypt();
