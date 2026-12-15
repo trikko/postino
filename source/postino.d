@@ -837,7 +837,7 @@ class Email
 		 */
 		auto setRecipientKey(string address, string key)
 		{
-			this.recipientKeys[validateEmailAddress(address)] = gpgKeySpec(key);
+			this.recipientKeys[recipientKeyMapKey(address)] = gpgKeySpec(key);
 			return renew();
 		}
 	}
@@ -1223,14 +1223,25 @@ class Email
 			return hex;
 		}
 
+		// Normalized key for the recipient-key map: the ASCII domain is case-insensitive.
+		static string recipientKeyMapKey(string address)
+		{
+			import std.string : indexOf, toLower;
+
+			immutable clean = validateEmailAddress(address);
+			immutable at = clean.indexOf('@');
+			return clean[0 .. at] ~ "@" ~ clean[at + 1 .. $].toLower;
+		}
+
 		// The key to encrypt for a recipient: the one of setRecipientKey(), or its address
 		string recipientKey(Recipient recipient)
 		{
+			immutable key = recipientKeyMapKey(recipient.address);
+
+			if (auto mapped = key in recipientKeys)
+				return *mapped;
+
 			immutable address = validateEmailAddress(recipient.address);
-
-			if (auto key = address in recipientKeys)
-				return *key;
-
 			return "<" ~ address ~ ">";
 		}
 
@@ -3449,6 +3460,11 @@ version(PostinoPGP) unittest
 	string message = testEmail().clearTo().addTo("alias@example.com")
 		.setRecipientKey("alias@example.com", testKeyrings().aliceFingerprint).encrypt().build();
 	assert(headersOf(message).canFind("multipart/encrypted"));
+
+	// Recipient-key mapping is case-insensitive for the ASCII domain
+	string mapped = testEmail().clearTo().addTo("alias@example.com")
+		.setRecipientKey("alias@EXAMPLE.COM", testKeyrings().aliceFingerprint).encrypt().build();
+	assert(headersOf(mapped).canFind("multipart/encrypted"));
 
 	// A key that the keyring does not trust: refused, unless trustAllKeys()
 	auto untrusted = testEmail().setGnuPG("gpg", testKeyrings().untrusted).encrypt();
